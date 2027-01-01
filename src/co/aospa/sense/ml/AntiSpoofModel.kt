@@ -11,10 +11,8 @@ import android.content.res.AssetManager
 import android.graphics.Bitmap
 import co.aospa.sense.util.GpuDelegateHelper
 import co.aospa.sense.util.Loggable
+import co.aospa.sense.util.ModelInterpreter
 import co.aospa.sense.util.logD
-import org.tensorflow.lite.Delegate
-import org.tensorflow.lite.Interpreter
-import org.tensorflow.lite.nnapi.NnApiDelegate
 import org.tensorflow.lite.support.common.FileUtil
 import org.tensorflow.lite.support.common.ops.NormalizeOp
 import org.tensorflow.lite.support.image.ImageProcessor
@@ -31,9 +29,9 @@ import kotlin.math.abs
 
 class AntiSpoofModel(context: Context) : Loggable {
 
-    private val interpreter: Interpreter
-    private var gpuDelegate: Delegate? = null
-    private var nnApiDelegate: NnApiDelegate? = null
+    private val model: ModelInterpreter
+    private val interpreter
+        get() = model.interpreter
     
     private val imageTensorProcessor = ImageProcessor.Builder()
         .add(ResizeOp(INPUT_IMAGE_SIZE, INPUT_IMAGE_SIZE, ResizeOp.ResizeMethod.BILINEAR))
@@ -41,25 +39,9 @@ class AntiSpoofModel(context: Context) : Loggable {
         .build()
 
     init {
-        val options = Interpreter.Options()
-        
-        gpuDelegate = GpuDelegateHelper.createGpuDelegate()
-        if (gpuDelegate != null) {
-            options.addDelegate(gpuDelegate)
-            logD("AntiSpoofModel: Applied GPU Delegate")
-        } else {
-            try {
-                nnApiDelegate = NnApiDelegate()
-                options.addDelegate(nnApiDelegate)
-                logD("AntiSpoofModel: Applied NNAPI Delegate")
-            } catch (e: Exception) {
-                logD("AntiSpoofModel: NNAPI Delegate unavailable: ${e.message}")
-                options.numThreads = 4
-                logD("AntiSpoofModel: Fallback to CPU with 4 threads")
-            }
-        }
-        
-        interpreter = Interpreter(FileUtil.loadMappedFile(context, MODEL_FILE), options)
+        model = GpuDelegateHelper.createInterpreter(
+            FileUtil.loadMappedFile(context, MODEL_FILE), CPU_THREADS)
+        logD("AntiSpoofModel initialized, gpu=${model.usesGpu}")
     }
 
     data class Result(val isSpoof: Boolean, val score: Float)
@@ -163,13 +145,12 @@ class AntiSpoofModel(context: Context) : Loggable {
     }
 
     fun close() {
-        interpreter.close()
-        (gpuDelegate as? AutoCloseable)?.close()
-        nnApiDelegate?.close()
+        model.close()
     }
 
     companion object {
         private const val MODEL_FILE = "face_anti_spoofing.tflite"
+        private const val CPU_THREADS = 4
 
         const val INPUT_IMAGE_SIZE = 256
         const val THRESHOLD = 0.1f

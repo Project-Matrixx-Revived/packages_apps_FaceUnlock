@@ -11,9 +11,9 @@ import android.graphics.Bitmap
 import android.provider.Settings
 import co.aospa.sense.util.GpuDelegateHelper
 import co.aospa.sense.util.Loggable
+import co.aospa.sense.util.ModelInterpreter
 import co.aospa.sense.util.logD
 import org.tensorflow.lite.*
-import org.tensorflow.lite.nnapi.NnApiDelegate
 import org.tensorflow.lite.support.common.*
 import org.tensorflow.lite.support.common.ops.NormalizeOp
 import org.tensorflow.lite.support.image.*
@@ -27,9 +27,9 @@ class FaceNetModel(context: Context) : Loggable {
     private val imgSize = 160
     private val embeddingDim = 512
 
-    private var interpreter: Interpreter
-    private var gpuDelegate: Delegate? = null
-    private var nnApiDelegate: NnApiDelegate? = null
+    private val model: ModelInterpreter
+    private val interpreter
+        get() = model.interpreter
 
     private val imageTensorProcessor = ImageProcessor.Builder()
         .add(ResizeOp(imgSize, imgSize, ResizeOp.ResizeMethod.BILINEAR))
@@ -37,28 +37,11 @@ class FaceNetModel(context: Context) : Loggable {
         .build()
 
     init {
-        val interpreterOptions = Interpreter.Options()
-        
-        gpuDelegate = GpuDelegateHelper.createGpuDelegate()
-        if (gpuDelegate != null) {
-            interpreterOptions.addDelegate(gpuDelegate)
-            logD("FaceNetModel: Applied GPU Delegate")
-            Settings.Secure.putInt(context.contentResolver, "face_recognition_gpu", 1)
-        } else {
-             try {
-                nnApiDelegate = NnApiDelegate()
-                interpreterOptions.addDelegate(nnApiDelegate)
-                logD("FaceNetModel: Applied NNAPI Delegate")
-            } catch (e: Exception) {
-                logD("FaceNetModel: NNAPI Delegate unavailable: ${e.message}")
-                interpreterOptions.numThreads = 4
-                logD("FaceNetModel: Fallback to CPU with 4 threads")
-            }
-            Settings.Secure.putInt(context.contentResolver, "face_recognition_gpu", 0)
-        }
-        
-        interpreter = Interpreter(FileUtil.loadMappedFile(context, "facenet_512.tflite"), interpreterOptions)
-        logD("FaceNetModel initialized")
+        model = GpuDelegateHelper.createInterpreter(
+            FileUtil.loadMappedFile(context, "facenet_512.tflite"), CPU_THREADS)
+        Settings.Secure.putInt(context.contentResolver, "face_recognition_gpu",
+            if (model.usesGpu) 1 else 0)
+        logD("FaceNetModel initialized, gpu=${model.usesGpu}")
     }
 
     suspend fun getEmbedding(image: Bitmap): FloatArray = withContext(Dispatchers.IO) {
@@ -95,8 +78,10 @@ class FaceNetModel(context: Context) : Loggable {
     }
 
     fun close() {
-        interpreter.close()
-        (gpuDelegate as? AutoCloseable)?.close()
-        nnApiDelegate?.close()
+        model.close()
+    }
+
+    companion object {
+        private const val CPU_THREADS = 4
     }
 }
