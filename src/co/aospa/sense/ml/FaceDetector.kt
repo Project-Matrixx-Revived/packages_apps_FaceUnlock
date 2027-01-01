@@ -10,9 +10,9 @@ import android.content.Context
 import android.graphics.*
 import co.aospa.sense.util.GpuDelegateHelper
 import co.aospa.sense.util.Loggable
+import co.aospa.sense.util.ModelInterpreter
 import co.aospa.sense.util.logD
 import org.tensorflow.lite.*
-import org.tensorflow.lite.nnapi.NnApiDelegate
 import org.tensorflow.lite.support.common.*
 import org.tensorflow.lite.support.common.ops.NormalizeOp
 import org.tensorflow.lite.support.image.*
@@ -26,6 +26,7 @@ class FaceDetector(context: Context) : Loggable {
 
     companion object {
         private const val MODEL_FILE = "blaze_face_short_range.tflite"
+        private const val CPU_THREADS = 2
         private const val INPUT_SIZE = 128
         private const val NUM_BOXES = 896
         private const val NUM_COORDS = 16
@@ -49,9 +50,7 @@ class FaceDetector(context: Context) : Loggable {
         val faceRect: Rect
     )
 
-    private var interpreter: Interpreter? = null
-    private var gpuDelegate: Delegate? = null
-    private var nnApiDelegate: NnApiDelegate? = null
+    private var model: ModelInterpreter? = null
     private val anchors: FloatArray by lazy { generateAnchors() }
     
     private val imageTensorProcessor = ImageProcessor.Builder()
@@ -61,33 +60,16 @@ class FaceDetector(context: Context) : Loggable {
 
     init {
         try {
-            val options = Interpreter.Options()
-            
-            gpuDelegate = GpuDelegateHelper.createGpuDelegate()
-            if (gpuDelegate != null) {
-                options.addDelegate(gpuDelegate)
-                logD("FaceDetector: Applied GPU Delegate")
-            } else {
-                try {
-                    nnApiDelegate = NnApiDelegate()
-                    options.addDelegate(nnApiDelegate)
-                    logD("FaceDetector: Applied NNAPI Delegate")
-                } catch (e: Exception) {
-                    logD("FaceDetector: NNAPI Delegate unavailable: ${e.message}")
-                    options.numThreads = 2
-                    logD("FaceDetector: Fallback to CPU with 2 threads")
-                }
-            }
-            
-            interpreter = Interpreter(FileUtil.loadMappedFile(context, MODEL_FILE), options)
-            logD("BlazeFace detector initialized")
+            model = GpuDelegateHelper.createInterpreter(
+                FileUtil.loadMappedFile(context, MODEL_FILE), CPU_THREADS)
+            logD("BlazeFace detector initialized, gpu=${model?.usesGpu}")
         } catch (e: Exception) {
             logD("Failed to initialize BlazeFace: ${e.message}")
         }
     }
 
     suspend fun detectFaces(bitmap: Bitmap): List<Detection> = withContext(Dispatchers.IO) {
-        val interp = interpreter ?: return@withContext emptyList()
+        val interp = model?.interpreter ?: return@withContext emptyList()
 
         val tensorImage = TensorImage(DataType.FLOAT32)
         tensorImage.load(bitmap)
@@ -246,9 +228,7 @@ class FaceDetector(context: Context) : Loggable {
     }
 
     fun close() {
-        interpreter?.close()
-        interpreter = null
-        (gpuDelegate as? AutoCloseable)?.close()
-        nnApiDelegate?.close()
+        model?.close()
+        model = null
     }
 }
